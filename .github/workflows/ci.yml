@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+
+  publish:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      # Required for npm Trusted Publishers (OIDC). Mints a short-lived
+      # token that npm verifies against the trust relationship configured
+      # on npmjs.com — no NPM_TOKEN secret needed, provenance attestations
+      # are generated automatically.
+      id-token: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+          registry-url: 'https://registry.npmjs.org'
+      - run: npm ci
+      - name: Verify package.json version matches tag
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          test "$PKG_VERSION" = "$TAG_VERSION" || (echo "package.json version $PKG_VERSION != tag $TAG_VERSION" && exit 1)
+      - run: npm run check
+      - run: npm test
+      - run: npm publish
+        # No NPM_TOKEN env — Trusted Publishers uses OIDC.
+        # No --provenance flag — automatic with Trusted Publishing.
+        # No --access public — set in publishConfig.access.
