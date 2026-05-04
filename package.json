@@ -1,6 +1,6 @@
 {
   "name": "@qodevai/tfs-soap",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "TypeScript client for TFS / Azure DevOps SOAP services (Repository.asmx, DiscussionWebService.asmx).",
   "type": "module",
   "main": "dist/index.js",

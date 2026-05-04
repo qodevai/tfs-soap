@@ -7,7 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.0] - TBD
+## [0.1.1] - 2026-05-04
+
+### Changed
+- First release published via npm Trusted Publishers (OIDC) from GitHub Actions; the package now carries a provenance attestation tying every release to a specific commit + workflow run. `publishConfig.provenance` is restored to `true` after being temporarily off for the 0.1.0 bootstrap publish (which had to happen from a local terminal before Trusted Publishers could be configured against the now-existing package). No code changes.
+
+## [0.1.0] - 2026-05-04
 
 ### Added
 
