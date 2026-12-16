@@ -55,7 +55,17 @@ export interface HttpClientOptions {
      * credentials in the URL.
      */
     proxyUrl?: string;
+    /**
+     * Trusted CA certificates in PEM format, for every TLS connection this
+     * client opens. Same semantics as Node's `ca`: the list replaces the
+     * default one, so include `tls.rootCertificates` to keep the public CAs.
+     * `undefined` keeps Node's default. Has no effect when `strictSSL` is
+     * `false`.
+     */
+    ca?: string[];
 }
+
+type TlsOptions = Pick<tls.ConnectionOptions, 'rejectUnauthorized' | 'ca'>;
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -73,10 +83,12 @@ export function resolveProxyUrl(fromConfig: string | undefined): string | undefi
 export class HttpClient {
     private readonly strictSSL: boolean;
     private readonly proxyUrl: string | undefined;
+    private readonly ca: string[] | undefined;
 
     constructor(opts: HttpClientOptions = {}) {
         this.strictSSL = opts.strictSSL ?? true;
         this.proxyUrl = opts.proxyUrl && opts.proxyUrl.length > 0 ? opts.proxyUrl : undefined;
+        this.ca = opts.ca;
     }
 
     /** Issue an HTTP request and collect the response body as a UTF-8 string. */
@@ -178,10 +190,16 @@ export class HttpClient {
             }
 
             const targetPort = Number(parsedUrl.port) || 443;
-            const tunnel = await connectThroughProxy(proxy, parsedUrl.hostname, targetPort, timeout, this.strictSSL);
+            const tunnel = await connectThroughProxy(proxy, parsedUrl.hostname, targetPort, timeout, this.tlsOptions());
             const isIp = net.isIP(parsedUrl.hostname) !== 0;
-            return https.request(
+            // Not https.request: hosts such as the VS Code extension host patch
+            // it and replace the agent, which silently drops createConnection
+            // and sends the request around the tunnel. The ClientRequest
+            // constructor is not patched. TLS happens in createConnection, so
+            // the plain-http class is the right one.
+            return new http.ClientRequest(
                 {
+                    defaultPort: 443,
                     host: parsedUrl.hostname,
                     port: targetPort,
                     path: parsedUrl.pathname + parsedUrl.search,
@@ -191,7 +209,7 @@ export class HttpClient {
                     createConnection: () => tls.connect({
                         socket: tunnel,
                         ...(isIp ? {} : { servername: parsedUrl.hostname }),
-                        rejectUnauthorized: this.strictSSL,
+                        ...this.tlsOptions(),
                     }),
                 },
                 onResponse
@@ -209,8 +227,16 @@ export class HttpClient {
         if (parsedUrl.protocol === 'https:' && !this.strictSSL) {
             reqOptions.rejectUnauthorized = false;
         }
+        if (this.ca) {
+            reqOptions.ca = this.ca;
+        }
         const transport = parsedUrl.protocol === 'https:' ? https : http;
         return transport.request(reqOptions, onResponse);
+    }
+
+    /** TLS settings for the connections this class opens itself (proxy and tunnel). */
+    private tlsOptions(): TlsOptions {
+        return { rejectUnauthorized: this.strictSSL, ...(this.ca ? { ca: this.ca } : {}) };
     }
 }
 
@@ -231,12 +257,12 @@ function connectThroughProxy(
     targetHost: string,
     targetPort: number,
     timeoutMs: number,
-    strictSSL: boolean
+    tlsOptions: TlsOptions
 ): Promise<net.Socket> {
     return new Promise((resolve, reject) => {
         const proxyPort = Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80);
         const sock: net.Socket = proxy.protocol === 'https:'
-            ? tls.connect({ host: proxy.hostname, port: proxyPort, rejectUnauthorized: strictSSL })
+            ? tls.connect({ host: proxy.hostname, port: proxyPort, ...tlsOptions })
             : net.connect({ host: proxy.hostname, port: proxyPort });
 
         let settled = false;

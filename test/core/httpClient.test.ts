@@ -1,6 +1,8 @@
 import * as assert from 'assert';
+import { syncBuiltinESMExports } from 'module';
 import * as http from 'http';
 import * as https from 'https';
+import httpsModule from 'https';
 import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -18,6 +20,7 @@ import { HttpClient, resolveProxyUrl } from '../../src/core/httpClient.js';
 let server: https.Server;
 let port: number;
 let tmpdir: string;
+let serverCert: string;
 
 function generateSelfSignedCert(): { keyPath: string; certPath: string } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tfs-soap-ssl-'));
@@ -27,7 +30,7 @@ function generateSelfSignedCert(): { keyPath: string; certPath: string } {
         `openssl req -x509 -nodes -newkey rsa:2048 ` +
         `-keyout "${keyPath}" -out "${certPath}" ` +
         `-days 1 -subj "/CN=localhost" ` +
-        `-addext "subjectAltName=IP:127.0.0.1"`,
+        `-addext "subjectAltName=IP:127.0.0.1,DNS:tfs.invalid"`,
         { stdio: 'ignore' }
     );
     tmpdir = dir;
@@ -36,6 +39,7 @@ function generateSelfSignedCert(): { keyPath: string; certPath: string } {
 
 before(async () => {
     const { keyPath, certPath } = generateSelfSignedCert();
+    serverCert = fs.readFileSync(certPath, 'utf8');
     server = https.createServer({
         key: fs.readFileSync(keyPath),
         cert: fs.readFileSync(certPath),
@@ -71,6 +75,12 @@ describe('HttpClient strictSSL', () => {
         const client = new HttpClient({ strictSSL: false });
         const res = await client.request(`https://127.0.0.1:${port}/`);
         assert.strictEqual(res.status, 200);
+        assert.strictEqual(res.body, 'hello');
+    });
+
+    it('trusts a server whose certificate is in the ca list', async () => {
+        const client = new HttpClient({ ca: [serverCert] });
+        const res = await client.request(`https://127.0.0.1:${port}/`);
         assert.strictEqual(res.body, 'hello');
     });
 
@@ -142,7 +152,8 @@ interface ProxyLog {
     httpRequests: Array<{ method: string; url: string; authHeader?: string }>;
 }
 
-function startTestProxy(): Promise<{ server: http.Server; port: number; log: ProxyLog; close: () => void }> {
+/** `resolveTo` sends every CONNECT to that local port, whatever host it names. */
+function startTestProxy(resolveTo?: number): Promise<{ server: http.Server; port: number; log: ProxyLog; close: () => void }> {
     const log: ProxyLog = { connects: [], httpRequests: [] };
     return new Promise(resolve => {
         const server = http.createServer((req, res) => {
@@ -177,7 +188,7 @@ function startTestProxy(): Promise<{ server: http.Server; port: number; log: Pro
             const authHeader = (req.headers['proxy-authorization'] as string) || undefined;
             log.connects.push({ host: req.url || '', authHeader });
             const [host, portStr] = (req.url || '').split(':');
-            const upstream = net.connect(Number(portStr) || 443, host, () => {
+            const upstream = net.connect(resolveTo ?? (Number(portStr) || 443), resolveTo ? '127.0.0.1' : host, () => {
                 clientSock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
                 upstream.write(head);
                 upstream.pipe(clientSock);
@@ -212,6 +223,41 @@ describe('HttpClient proxy', () => {
             assert.strictEqual(res.body, 'hello');
             assert.strictEqual(proxy.log.connects.length, 1, 'proxy should have seen one CONNECT');
             assert.strictEqual(proxy.log.connects[0].host, `127.0.0.1:${port}`);
+        } finally {
+            proxy.close();
+        }
+    });
+
+    // `tfs.invalid` never resolves (RFC 2606), so these requests can only
+    // succeed inside the tunnel.
+    it('stays in the tunnel when the host process patches https.request', async () => {
+        const proxy = await startTestProxy(port);
+        const original = httpsModule.request;
+        // What the VS Code extension host does by default: replace the agent.
+        httpsModule.request = ((opts: https.RequestOptions, cb?: (res: http.IncomingMessage) => void) =>
+            original({ ...opts, agent: new https.Agent() }, cb)) as typeof https.request;
+        syncBuiltinESMExports();
+        const client = new HttpClient({ proxyUrl: `http://127.0.0.1:${proxy.port}`, strictSSL: false });
+        try {
+            const res = await client.request('https://tfs.invalid/hello');
+            assert.strictEqual(res.body, 'hello');
+        } finally {
+            httpsModule.request = original;
+            syncBuiltinESMExports();
+            proxy.close();
+        }
+    });
+
+    it('validates the server certificate inside the tunnel', async () => {
+        const proxy = await startTestProxy(port);
+        const proxyUrl = `http://127.0.0.1:${proxy.port}`;
+        try {
+            await assert.rejects(
+                () => new HttpClient({ proxyUrl }).request('https://tfs.invalid/'),
+                /self.signed/i,
+            );
+            const res = await new HttpClient({ proxyUrl, ca: [serverCert] }).request('https://tfs.invalid/');
+            assert.strictEqual(res.body, 'hello');
         } finally {
             proxy.close();
         }
