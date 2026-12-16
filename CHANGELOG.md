@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `HttpClient` option `ca`: trusted CA certificates (PEM) for every TLS connection the client opens. Replaces Node's default list, like Node's own `ca`.
+
+### Fixed
+- HTTPS requests through `proxyUrl` left the CONNECT tunnel and went to the server directly when the host process patches `https.request` and replaces the agent. The VS Code extension host does this by default, so the proxy setting had no effect there and failed for servers that are reachable only through the proxy.
+
 ## [0.1.1] - 2026-05-04
 
 ### Changed
