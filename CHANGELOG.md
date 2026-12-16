@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 - `HttpClient` option `ca`: trusted CA certificates (PEM) for every TLS connection the client opens. Replaces Node's default list, like Node's own `ca`.
 
